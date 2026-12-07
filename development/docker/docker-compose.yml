@@ -44,6 +44,20 @@ services:
     networks:
       - showcase-net
 
+  angular:
+    image: showcase-angular:latest
+    pull_policy: build
+    build:
+      context: ../../../frontend/angular
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${ANGULAR_PORT:-4200}:80"
+    depends_on:
+      - springboot
+    networks:
+      - showcase-net
+
   garage:
     image: dxflrs/garage:v2.6.0
     container_name: showcase-garage
