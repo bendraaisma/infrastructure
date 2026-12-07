@@ -101,6 +101,23 @@ services:
     networks:
       - showcase-net
 
+  fast:
+    image: showcase-fastapi:latest
+    pull_policy: build
+    build:
+      context: ../../../backend/fast
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-showcase}:${APP_DB_PASSWORD:-change-me}@postgres:5432/${APP_DB_NAME:-showcase}
+    ports:
+      - "${FAST_PORT:-8084}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - showcase-net
+
   angular:
     image: showcase-angular:latest
     pull_policy: build
@@ -115,6 +132,7 @@ services:
       - quarkus
       - micronaut
       - django
+      - fast
     networks:
       - showcase-net
 
@@ -174,6 +192,7 @@ volumes:
 # APP_DB_USER=showcase            # PostgreSQL user for the application
 # APP_DB_PASSWORD=change-me       # PostgreSQL password for the application
 # DJANGO_PORT=8083                # Host port for the Django API
+# FAST_PORT=8084                  # Host port for the FastAPI service
 # GARAGE_ACCESS_KEY_ID=GK...      # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_SECRET_ACCESS_KEY=...    # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_BUCKET=showcase-images   # Bucket name; browse at http://<bucket>.web.garage.localhost:3902/
