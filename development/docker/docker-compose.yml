@@ -63,6 +63,25 @@ services:
     networks:
       - showcase-net
 
+  micronaut:
+    image: showcase-micronaut:latest
+    pull_policy: build
+    build:
+      context: ../../../backend/micronaut
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATASOURCES_DEFAULT_URL: jdbc:postgresql://postgres:5432/${APP_DB_NAME:-showcase}
+      DATASOURCES_DEFAULT_USERNAME: ${APP_DB_USER:-showcase}
+      DATASOURCES_DEFAULT_PASSWORD: ${APP_DB_PASSWORD:-change-me}
+    ports:
+      - "${MICRONAUT_PORT:-8082}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - showcase-net
+
   angular:
     image: showcase-angular:latest
     pull_policy: build
@@ -75,6 +94,7 @@ services:
     depends_on:
       - springboot
       - quarkus
+      - micronaut
     networks:
       - showcase-net
 
