@@ -74,6 +74,7 @@ services:
       - "${ANGULAR_PORT:-4200}:80"
     depends_on:
       - springboot
+      - quarkus
     networks:
       - showcase-net
 
