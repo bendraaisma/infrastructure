@@ -1,0 +1,89 @@
+# Local-only Compose stack for PostgreSQL and Garage. `docker compose up -d`
+# also syncs ./data to Garage; browse images at
+# http://showcase-images.web.garage.localhost:3902/<filename>.
+services:
+
+  postgres:
+    image: postgres:17-alpine3.24
+    container_name: showcase-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${APP_DB_NAME:-showcase}
+      POSTGRES_USER: ${APP_DB_USER:-showcase}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-change-me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./services/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${APP_DB_USER:-showcase} -d ${APP_DB_NAME:-showcase}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - showcase-net
+
+  garage:
+    image: dxflrs/garage:v2.6.0
+    container_name: showcase-garage
+    restart: unless-stopped
+    environment:
+      GARAGE_DEFAULT_ACCESS_KEY: ${GARAGE_ACCESS_KEY_ID:-GK00000000000000000000000000000000}
+      GARAGE_DEFAULT_SECRET_KEY: ${GARAGE_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      GARAGE_DEFAULT_BUCKET: ${GARAGE_BUCKET:-showcase-images}
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    ports:
+      - "127.0.0.1:${GARAGE_S3_PORT:-3900}:3900"
+      - "127.0.0.1:${GARAGE_WEB_PORT:-3902}:3902"
+      - "127.0.0.1:${GARAGE_ADMIN_PORT:-3903}:3903"
+    volumes:
+      - garage_data:/var/lib/garage
+      - ./garage.toml:/etc/garage.toml:ro
+    networks:
+      - showcase-net
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  garage-import:
+    image: amazon/aws-cli:latest
+    container_name: showcase-garage-import
+    restart: "no"
+    entrypoint: ["/bin/sh", "/import-images.sh"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${GARAGE_ACCESS_KEY_ID:-GK00000000000000000000000000000000}
+      AWS_SECRET_ACCESS_KEY: ${GARAGE_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      AWS_DEFAULT_REGION: garage
+      AWS_EC2_METADATA_DISABLED: "true"
+      GARAGE_BUCKET: ${GARAGE_BUCKET:-showcase-images}
+      GARAGE_ENDPOINT: http://garage:3900
+    volumes:
+      - ./data:/images:ro
+      - ./services/garage/import-images.sh:/import-images.sh:ro
+    depends_on:
+      garage:
+        condition: service_healthy
+    networks:
+      - showcase-net
+
+volumes:
+  postgres_data:
+  garage_data:
+
+# ─── .env variables introduced by this stack ─────────────────────────────────
+# POSTGRES_PORT=5432              # PostgreSQL service port for other services in this stack
+# APP_DB_NAME=showcase            # PostgreSQL database name for the application
+# APP_DB_USER=showcase            # PostgreSQL user for the application
+# APP_DB_PASSWORD=change-me       # PostgreSQL password for the application
+# GARAGE_ACCESS_KEY_ID=GK...      # Optional Garage S3 credentials (local defaults are provided)
+# GARAGE_SECRET_ACCESS_KEY=...    # Optional Garage S3 credentials (local defaults are provided)
+# GARAGE_BUCKET=showcase-images   # Bucket name; browse at http://<bucket>.web.garage.localhost:3902/
+
+networks:
+  showcase-net:
+    driver: bridge
