@@ -82,6 +82,25 @@ services:
     networks:
       - showcase-net
 
+  django:
+    image: showcase-django:latest
+    pull_policy: build
+    build:
+      context: ../../../backend/jango
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${APP_DB_USER:-showcase}:${APP_DB_PASSWORD:-change-me}@postgres:5432/${APP_DB_NAME:-showcase}
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    ports:
+      - "${DJANGO_PORT:-8083}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - showcase-net
+
   angular:
     image: showcase-angular:latest
     pull_policy: build
@@ -95,6 +114,7 @@ services:
       - springboot
       - quarkus
       - micronaut
+      - django
     networks:
       - showcase-net
 
@@ -153,6 +173,7 @@ volumes:
 # APP_DB_NAME=showcase            # PostgreSQL database name for the application
 # APP_DB_USER=showcase            # PostgreSQL user for the application
 # APP_DB_PASSWORD=change-me       # PostgreSQL password for the application
+# DJANGO_PORT=8083                # Host port for the Django API
 # GARAGE_ACCESS_KEY_ID=GK...      # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_SECRET_ACCESS_KEY=...    # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_BUCKET=showcase-images   # Bucket name; browse at http://<bucket>.web.garage.localhost:3902/
