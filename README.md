@@ -33,3 +33,7 @@ docker compose -f infrastructure/development/docker/docker-compose.yml down
 ```
 
 PostgreSQL and Garage data persist in named volumes. `docker compose down -v` also deletes that data. The default database password and Garage credentials are local development placeholders; do not use them in production or expose this stack to an untrusted network.
+
+## Kubernetes deployments
+
+The frontend GitLab Auto DevOps pipeline uses the `showcase` Kubernetes agent configured in `.gitlab/agents/showcase/config.yaml`. The `staging` environment deploys to the `staging-showcase` namespace and is exposed at `staging.showcase.draaisma.tech`. Production deploys to the `showcase` namespace at `showcase.draaisma.tech`; with staging enabled, the production deployment is manual. Ensure the GitLab agent's Kubernetes identity can create namespaces and manage the application resources in both namespaces. Point the two DNS records at the cluster ingress address.

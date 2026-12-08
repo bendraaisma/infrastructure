@@ -1,4 +1,7 @@
 ci_access:
   projects:
     - id: bernard/frontend
+      environments:
+        - staging
+        - production
     - id: bernard/backend
