@@ -118,6 +118,24 @@ services:
     networks:
       - showcase-net
 
+  aspnet:
+    image: showcase-aspnet:latest
+    pull_policy: build
+    build:
+      context: ../../../backend/aspnet
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Products: "Host=postgres;Port=5432;Database=${APP_DB_NAME:-showcase};Username=${APP_DB_USER:-showcase};Password=${APP_DB_PASSWORD:-change-me}"
+    ports:
+      - "${ASPNET_PORT:-8085}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - showcase-net
+
   angular:
     image: showcase-angular:latest
     pull_policy: build
@@ -133,6 +151,7 @@ services:
       - micronaut
       - django
       - fast
+      - aspnet
     networks:
       - showcase-net
 
@@ -193,6 +212,7 @@ volumes:
 # APP_DB_PASSWORD=change-me       # PostgreSQL password for the application
 # DJANGO_PORT=8083                # Host port for the Django API
 # FAST_PORT=8084                  # Host port for the FastAPI service
+# ASPNET_PORT=8085                # Host port for the ASP.NET Core API
 # GARAGE_ACCESS_KEY_ID=GK...      # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_SECRET_ACCESS_KEY=...    # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_BUCKET=showcase-images   # Bucket name; browse at http://<bucket>.web.garage.localhost:3902/
