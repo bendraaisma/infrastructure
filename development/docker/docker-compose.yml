@@ -136,6 +136,24 @@ services:
     networks:
       - showcase-net
 
+  nestjs:
+    image: showcase-nestjs:latest
+    pull_policy: build
+    build:
+      context: ../../../backend/nestjs
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${APP_DB_USER:-showcase}:${APP_DB_PASSWORD:-change-me}@postgres:5432/${APP_DB_NAME:-showcase}
+      PORT: 3000
+    ports:
+      - "${NESTJS_PORT:-8086}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - showcase-net
+
   angular:
     image: showcase-angular:latest
     pull_policy: build
@@ -152,6 +170,7 @@ services:
       - django
       - fast
       - aspnet
+      - nestjs
     networks:
       - showcase-net
 
@@ -213,6 +232,7 @@ volumes:
 # DJANGO_PORT=8083                # Host port for the Django API
 # FAST_PORT=8084                  # Host port for the FastAPI service
 # ASPNET_PORT=8085                # Host port for the ASP.NET Core API
+# NESTJS_PORT=8086                # Host port for the NestJS API
 # GARAGE_ACCESS_KEY_ID=GK...      # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_SECRET_ACCESS_KEY=...    # Optional Garage S3 credentials (local defaults are provided)
 # GARAGE_BUCKET=showcase-images   # Bucket name; browse at http://<bucket>.web.garage.localhost:3902/
