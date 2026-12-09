@@ -1,0 +1,461 @@
+stages:
+  - build
+  - staging
+  - production
+
+variables:
+  KUBE_CONTEXT: "bernard/infrastructure:showcase"
+  POSTGRES_IMAGE: "postgres:17-alpine3.24"
+  GARAGE_IMAGE: "dxflrs/garage:v2.6.0"
+  GARAGE_BUCKET: "showcase-images"
+  APP_DB_NAME: "showcase"
+  APP_DB_USER: "showcase"
+
+workflow:
+  rules:
+    - changes:
+        - .gitlab-ci.yml
+        - .gitlab/agents/showcase/config.yaml
+        - development/docker/**/*
+        - kubernetes/**/*
+      when: always
+    - when: never
+
+build_garage_import:
+  stage: build
+  image:
+    name: ghcr.io/osscontainertools/kaniko:debug
+    entrypoint: [""]
+  script:
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"${CI_REGISTRY}\":{\"auth\":\"$(printf "%s:%s" "${CI_REGISTRY_USER}" "${CI_REGISTRY_PASSWORD}" | base64 | tr -d '\n')\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor
+      --context "${CI_PROJECT_DIR}"
+      --dockerfile "${CI_PROJECT_DIR}/kubernetes/garage-import/Dockerfile"
+      --destination "${CI_REGISTRY_IMAGE}/garage-import:${CI_COMMIT_SHA}"
+      --cache=true
+  rules:
+    - changes:
+        - .gitlab-ci.yml
+        - .gitlab/agents/showcase/config.yaml
+        - development/docker/**/*
+        - kubernetes/**/*
+
+.kubernetes_services:
+  image:
+    name: registry.gitlab.com/gitlab-org/cluster-integration/auto-deploy-image:v2.150.0
+    entrypoint: [""]
+  before_script:
+    - kubectl config use-context "$KUBE_CONTEXT"
+    - kubectl get namespace "$KUBE_NAMESPACE"
+  script:
+    - |
+      set -eu
+
+      MISSING_VARIABLES=""
+      for VARIABLE_NAME in \
+        APP_DB_PASSWORD \
+        DJANGO_SECRET_KEY \
+        GARAGE_ACCESS_KEY_ID \
+        GARAGE_SECRET_ACCESS_KEY \
+        GARAGE_RPC_SECRET \
+        GARAGE_ADMIN_TOKEN; do
+        case "$VARIABLE_NAME" in
+          APP_DB_PASSWORD) VARIABLE_VALUE="${APP_DB_PASSWORD:-}" ;;
+          DJANGO_SECRET_KEY) VARIABLE_VALUE="${DJANGO_SECRET_KEY:-}" ;;
+          GARAGE_ACCESS_KEY_ID) VARIABLE_VALUE="${GARAGE_ACCESS_KEY_ID:-}" ;;
+          GARAGE_SECRET_ACCESS_KEY) VARIABLE_VALUE="${GARAGE_SECRET_ACCESS_KEY:-}" ;;
+          GARAGE_RPC_SECRET) VARIABLE_VALUE="${GARAGE_RPC_SECRET:-}" ;;
+          GARAGE_ADMIN_TOKEN) VARIABLE_VALUE="${GARAGE_ADMIN_TOKEN:-}" ;;
+        esac
+        if [ -z "$VARIABLE_VALUE" ]; then
+          MISSING_VARIABLES="${MISSING_VARIABLES} ${VARIABLE_NAME}"
+        fi
+      done
+      if [ -n "$MISSING_VARIABLES" ]; then
+        echo "Missing required GitLab CI variables for the ${CI_ENVIRONMENT_NAME} environment:${MISSING_VARIABLES}" >&2
+        echo "Configure each as a masked variable with the matching environment scope." >&2
+        exit 1
+      fi
+
+      case "${APP_DB_NAME}${APP_DB_USER}" in
+        *[!A-Za-z0-9_]*)
+          echo "APP_DB_NAME and APP_DB_USER may contain only letters, digits, and underscores." >&2
+          exit 1
+          ;;
+      esac
+      case "$APP_DB_PASSWORD" in
+        *[!A-Za-z0-9_-]*)
+          echo "APP_DB_PASSWORD may contain only letters, digits, underscores, and hyphens for database URL compatibility." >&2
+          exit 1
+          ;;
+      esac
+      case "$DJANGO_SECRET_KEY" in
+        *[!A-Za-z0-9_-]*|'')
+          echo "DJANGO_SECRET_KEY may contain only letters, digits, underscores, and hyphens." >&2
+          exit 1
+          ;;
+      esac
+      if [ "${#DJANGO_SECRET_KEY}" -lt 50 ]; then
+        echo "DJANGO_SECRET_KEY must be at least 50 characters long." >&2
+        exit 1
+      fi
+      if ! printf '%s' "$GARAGE_RPC_SECRET" | grep -Eq '^[[:xdigit:]]{64}$'; then
+        echo "GARAGE_RPC_SECRET must be exactly 64 hexadecimal characters." >&2
+        exit 1
+      fi
+      case "$GARAGE_ADMIN_TOKEN" in
+        *[!A-Za-z0-9_-]*|'')
+          echo "GARAGE_ADMIN_TOKEN may contain only letters, digits, underscores, and hyphens." >&2
+          exit 1
+          ;;
+      esac
+      if [ "${#GARAGE_ADMIN_TOKEN}" -lt 32 ]; then
+        echo "GARAGE_ADMIN_TOKEN must be at least 32 characters long." >&2
+        exit 1
+      fi
+
+      POSTGRES_SECRET_HASH="$(printf '%s' "${APP_DB_NAME}|${APP_DB_USER}|${APP_DB_PASSWORD}" | sha256sum | cut -d' ' -f1)"
+      GARAGE_SECRET_HASH="$(printf '%s' "${GARAGE_ACCESS_KEY_ID}|${GARAGE_SECRET_ACCESS_KEY}|${GARAGE_RPC_SECRET}|${GARAGE_ADMIN_TOKEN}" | sha256sum | cut -d' ' -f1)"
+
+      kubectl create secret generic showcase-postgres \
+        --namespace="$KUBE_NAMESPACE" \
+        --from-literal=APP_DB_NAME="$APP_DB_NAME" \
+        --from-literal=APP_DB_USER="$APP_DB_USER" \
+        --from-literal=APP_DB_PASSWORD="$APP_DB_PASSWORD" \
+        --from-literal=POSTGRES_DB="$APP_DB_NAME" \
+        --from-literal=POSTGRES_USER="$APP_DB_USER" \
+        --from-literal=POSTGRES_PASSWORD="$APP_DB_PASSWORD" \
+        --dry-run=client --output=yaml | kubectl apply -f -
+
+      kubectl create secret generic showcase-application-secrets \
+        --namespace="$KUBE_NAMESPACE" \
+        --from-literal=DJANGO_SECRET_KEY="$DJANGO_SECRET_KEY" \
+        --dry-run=client --output=yaml | kubectl apply -f -
+
+      kubectl create secret generic showcase-garage-credentials \
+        --namespace="$KUBE_NAMESPACE" \
+        --from-literal=GARAGE_DEFAULT_ACCESS_KEY="$GARAGE_ACCESS_KEY_ID" \
+        --from-literal=GARAGE_DEFAULT_SECRET_KEY="$GARAGE_SECRET_ACCESS_KEY" \
+        --from-literal=GARAGE_DEFAULT_BUCKET="$GARAGE_BUCKET" \
+        --dry-run=client --output=yaml | kubectl apply -f -
+
+      GARAGE_CONFIG="$(mktemp)"
+      trap 'rm -f "$GARAGE_CONFIG"' EXIT
+      cat > "$GARAGE_CONFIG" <<EOF
+      metadata_dir = "/var/lib/garage/meta"
+      data_dir = "/var/lib/garage/data"
+      db_engine = "sqlite"
+      replication_factor = 1
+      allow_world_readable_secrets = true
+
+      rpc_bind_addr = "[::]:3901"
+      rpc_public_addr = "showcase-garage.${KUBE_NAMESPACE}.svc.cluster.local:3901"
+      rpc_secret = "${GARAGE_RPC_SECRET}"
+
+      [s3_api]
+      api_bind_addr = "[::]:3900"
+      s3_region = "garage"
+      root_domain = ".s3.garage.localhost"
+      public_endpoint = "http://showcase-garage.${KUBE_NAMESPACE}.svc.cluster.local:3900"
+
+      [s3_web]
+      bind_addr = "[::]:3902"
+      root_domain = ".web.garage.localhost"
+
+      [admin]
+      api_bind_addr = "127.0.0.1:3903"
+      admin_token = "${GARAGE_ADMIN_TOKEN}"
+      EOF
+      kubectl create secret generic showcase-garage-config \
+        --namespace="$KUBE_NAMESPACE" \
+        --from-file=garage.toml="$GARAGE_CONFIG" \
+        --dry-run=client --output=yaml | kubectl apply -f -
+
+      kubectl create configmap showcase-postgres-init \
+        --namespace="$KUBE_NAMESPACE" \
+        --from-file=01-create-application-schemas.sh=development/docker/services/postgres/init/01-create-application-schemas.sh \
+        --dry-run=client --output=yaml | kubectl apply -f -
+
+      cat <<EOF | kubectl apply -f -
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: postgres
+        namespace: ${KUBE_NAMESPACE}
+      spec:
+        clusterIP: None
+        selector:
+          app.kubernetes.io/name: postgres
+        ports:
+          - name: postgresql
+            port: 5432
+            targetPort: postgresql
+      ---
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: postgres
+        namespace: ${KUBE_NAMESPACE}
+      spec:
+        serviceName: postgres
+        replicas: 1
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: postgres
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/name: postgres
+            annotations:
+              infrastructure.showcase.tech/credentials-checksum: "${POSTGRES_SECRET_HASH}"
+          spec:
+            containers:
+              - name: postgres
+                image: ${POSTGRES_IMAGE}
+                imagePullPolicy: IfNotPresent
+                envFrom:
+                  - secretRef:
+                      name: showcase-postgres
+                ports:
+                  - name: postgresql
+                    containerPort: 5432
+                startupProbe:
+                  exec:
+                    command:
+                      - /bin/sh
+                      - -ec
+                      - pg_isready -U "\$POSTGRES_USER" -d "\$POSTGRES_DB"
+                  failureThreshold: 30
+                  periodSeconds: 10
+                readinessProbe:
+                  exec:
+                    command:
+                      - /bin/sh
+                      - -ec
+                      - pg_isready -U "\$POSTGRES_USER" -d "\$POSTGRES_DB"
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                livenessProbe:
+                  exec:
+                    command:
+                      - /bin/sh
+                      - -ec
+                      - pg_isready -U "\$POSTGRES_USER" -d "\$POSTGRES_DB"
+                  initialDelaySeconds: 30
+                  periodSeconds: 20
+                  timeoutSeconds: 5
+                volumeMounts:
+                  - name: postgres-data
+                    mountPath: /var/lib/postgresql/data
+                  - name: postgres-init
+                    mountPath: /docker-entrypoint-initdb.d
+                    readOnly: true
+            volumes:
+              - name: postgres-init
+                configMap:
+                  name: showcase-postgres-init
+                  defaultMode: 0555
+        volumeClaimTemplates:
+          - metadata:
+              name: postgres-data
+            spec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 10Gi
+      ---
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: showcase-garage
+        namespace: ${KUBE_NAMESPACE}
+      spec:
+        selector:
+          app.kubernetes.io/name: showcase-garage
+        ports:
+          - name: rpc
+            port: 3901
+            targetPort: rpc
+          - name: s3
+            port: 3900
+            targetPort: s3
+          - name: web
+            port: 3902
+            targetPort: web
+      ---
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: showcase-garage
+        namespace: ${KUBE_NAMESPACE}
+      spec:
+        serviceName: showcase-garage
+        replicas: 1
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: showcase-garage
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/name: showcase-garage
+            annotations:
+              infrastructure.showcase.tech/credentials-checksum: "${GARAGE_SECRET_HASH}"
+          spec:
+            containers:
+              - name: garage
+                image: ${GARAGE_IMAGE}
+                imagePullPolicy: IfNotPresent
+                command:
+                  - /garage
+                  - server
+                  - --single-node
+                  - --default-bucket
+                envFrom:
+                  - secretRef:
+                      name: showcase-garage-credentials
+                ports:
+                  - name: rpc
+                    containerPort: 3901
+                  - name: s3
+                    containerPort: 3900
+                  - name: web
+                    containerPort: 3902
+                  - name: admin
+                    containerPort: 3903
+                startupProbe:
+                  tcpSocket:
+                    port: s3
+                  failureThreshold: 30
+                  periodSeconds: 10
+                readinessProbe:
+                  tcpSocket:
+                    port: s3
+                  periodSeconds: 10
+                livenessProbe:
+                  tcpSocket:
+                    port: s3
+                  initialDelaySeconds: 30
+                  periodSeconds: 20
+                volumeMounts:
+                  - name: garage-data
+                    mountPath: /var/lib/garage
+                  - name: garage-config
+                    mountPath: /etc/garage.toml
+                    subPath: garage.toml
+                    readOnly: true
+            volumes:
+              - name: garage-config
+                secret:
+                  secretName: showcase-garage-config
+        volumeClaimTemplates:
+          - metadata:
+              name: garage-data
+            spec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 10Gi
+      EOF
+
+      kubectl rollout status statefulset/postgres \
+        --namespace="$KUBE_NAMESPACE" --timeout=10m
+      kubectl rollout status statefulset/showcase-garage \
+        --namespace="$KUBE_NAMESPACE" --timeout=10m
+
+      kubectl create secret docker-registry infrastructure-registry \
+        --namespace="$KUBE_NAMESPACE" \
+        --docker-server="$CI_REGISTRY" \
+        --docker-username="$CI_REGISTRY_USER" \
+        --docker-password="$CI_REGISTRY_PASSWORD" \
+        --dry-run=client --output=yaml | kubectl apply -f -
+
+      IMPORT_JOB="garage-import-${CI_JOB_ID}"
+      cat <<EOF | kubectl apply -f -
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: ${IMPORT_JOB}
+        namespace: ${KUBE_NAMESPACE}
+      spec:
+        backoffLimit: 2
+        activeDeadlineSeconds: 600
+        ttlSecondsAfterFinished: 86400
+        template:
+          spec:
+            restartPolicy: Never
+            imagePullSecrets:
+              - name: infrastructure-registry
+            containers:
+              - name: garage-import
+                image: ${CI_REGISTRY_IMAGE}/garage-import:${CI_COMMIT_SHA}
+                imagePullPolicy: IfNotPresent
+                env:
+                  - name: AWS_ACCESS_KEY_ID
+                    valueFrom:
+                      secretKeyRef:
+                        name: showcase-garage-credentials
+                        key: GARAGE_DEFAULT_ACCESS_KEY
+                  - name: AWS_SECRET_ACCESS_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        name: showcase-garage-credentials
+                        key: GARAGE_DEFAULT_SECRET_KEY
+                  - name: AWS_DEFAULT_REGION
+                    value: garage
+                  - name: AWS_EC2_METADATA_DISABLED
+                    value: "true"
+                  - name: GARAGE_BUCKET
+                    value: ${GARAGE_BUCKET}
+                  - name: GARAGE_ENDPOINT
+                    value: http://showcase-garage.${KUBE_NAMESPACE}.svc.cluster.local:3900
+      EOF
+      if ! kubectl wait --for=condition=complete "job/${IMPORT_JOB}" \
+        --namespace="$KUBE_NAMESPACE" --timeout=10m; then
+        kubectl logs "job/${IMPORT_JOB}" --namespace="$KUBE_NAMESPACE" || true
+        kubectl delete secret infrastructure-registry \
+          --namespace="$KUBE_NAMESPACE" --ignore-not-found
+        exit 1
+      fi
+      kubectl delete secret infrastructure-registry \
+        --namespace="$KUBE_NAMESPACE" --ignore-not-found
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - .gitlab-ci.yml
+        - .gitlab/agents/showcase/config.yaml
+        - development/docker/**/*
+        - kubernetes/**/*
+
+staging_infrastructure:
+  extends: .kubernetes_services
+  stage: staging
+  resource_group: showcase-staging-infrastructure
+  variables:
+    KUBE_NAMESPACE: staging-showcase
+  environment:
+    name: staging
+  needs:
+    - build_garage_import
+
+production_infrastructure:
+  extends: .kubernetes_services
+  stage: production
+  resource_group: showcase-production-infrastructure
+  variables:
+    KUBE_NAMESPACE: showcase
+  environment:
+    name: production
+  needs:
+    - build_garage_import
+    - staging_infrastructure
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - .gitlab-ci.yml
+        - .gitlab/agents/showcase/config.yaml
+        - development/docker/**/*
+        - kubernetes/**/*
+      when: manual
