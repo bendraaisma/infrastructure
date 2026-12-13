@@ -1,6 +1,6 @@
 # Showcase Infrastructure
 
-Local Docker Compose configuration for the Showcase product catalogue. It runs PostgreSQL, Garage object storage for product images, the Angular storefront, and seven backend API services.
+Local Docker Compose configuration for the Showcase product catalogue. It runs PostgreSQL, Garage object storage for product images, the Angular storefront, an Android debug APK download service, and seven backend API services.
 
 ## Run the stack
 
@@ -17,6 +17,7 @@ For backend-only local development, PostgreSQL is sufficient; backend APIs do no
 | Service | URL |
 | --- | --- |
 | Angular storefront | <http://localhost:4200> |
+| Android debug APK through Angular | <http://localhost:4200/download/showcase-debug.apk> |
 | Spring Boot API | <http://localhost:8080/api/products> |
 | Quarkus API | <http://localhost:8081/api/products> |
 | Micronaut API | <http://localhost:8082/api/products> |
@@ -27,6 +28,8 @@ For backend-only local development, PostgreSQL is sufficient; backend APIs do no
 | Garage-hosted images | <http://showcase-images.web.garage.localhost:3902/> |
 
 If the Garage image hostname does not resolve, add `127.0.0.1 showcase-images.web.garage.localhost` to your hosts file.
+
+The APK image build downloads the Android SDK and Gradle dependencies and can take longer than the other services. It is a debug build; see the [Ionic README](../mobile/ionic/README.md#docker-debug-apk-download) for signing and deployment limitations.
 
 Stop the stack with:
 
