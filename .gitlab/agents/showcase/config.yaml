@@ -12,3 +12,7 @@ ci_access:
       environments:
         - staging
         - production
+    - id: bernard/mobile
+      environments:
+        - staging
+        - production

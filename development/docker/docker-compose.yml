@@ -154,6 +154,18 @@ services:
     networks:
       - showcase-net
 
+  ionic-apk:
+    image: showcase-ionic-apk:latest
+    pull_policy: build
+    build:
+      context: ../../../mobile/ionic
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${IONIC_APK_PORT:-8087}:80"
+    networks:
+      - showcase-net
+
   angular:
     image: showcase-angular:latest
     pull_policy: build
@@ -171,6 +183,7 @@ services:
       - fast
       - aspnet
       - nestjs
+      - ionic-apk
     networks:
       - showcase-net
 
