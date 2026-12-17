@@ -60,3 +60,9 @@ kubectl rollout restart deployment/springboot -n showcase
 The PostgreSQL initialization script only runs when its persistent volume is first created. Changing `APP_DB_PASSWORD` in GitLab does not rotate the password of an existing PostgreSQL role; coordinate password changes with a database `ALTER ROLE` and redeploy the backend services. PVCs are retained when workloads are updated, so removing a StatefulSet does not intentionally delete database or Garage data.
 
 The `showcase` Kubernetes agent is configured in `.gitlab/agents/showcase/config.yaml`; its CI access includes the infrastructure, frontend, backend, and mobile projects. Ensure its Kubernetes identity can read the namespaces and manage ConfigMaps, Secrets, Services, Deployments, StatefulSets, and Jobs in both namespaces. Point `staging-showcase.draaisma.tech` and `showcase.draaisma.tech` at the cluster ingress address.
+
+## SonarQube analysis
+
+The pipeline analyzes supported repository files as `${CI_PROJECT_PATH_SLUG}` on the default branch when infrastructure or the CI configuration changes. Analysis is non-blocking and does not wait for the quality gate. Community Build does not analyze other branches or merge requests. Infrastructure-as-code support depends on file type; Kubernetes manifests embedded in CI shell scripts are not analyzed as standalone manifests.
+
+Configure `SONAR_HOST_URL` and a masked, protected `SONAR_TOKEN` in GitLab CI/CD variables, available to the default branch. The token must have permission to analyze the project and, if it does not already exist, to create it. The runner must reach SonarQube.
